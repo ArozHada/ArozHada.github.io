@@ -1,5 +1,7 @@
 # arozhada.github.io
 
+**[Visit the website](https://arozhada.github.io)**
+
 Personal site. Plain HTML, CSS and JavaScript with no build step.
 
 - `index.html`: all content
