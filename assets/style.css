@@ -63,6 +63,9 @@ a:hover { color: var(--accent); text-decoration-color: currentColor; }
 /* Light-on-dark text looks heavy on macOS, so it is thinned there only. */
 :root[data-theme="light"] body { -webkit-font-smoothing: auto; }
 
+/* Pixel looks have square corners */
+:root[data-look]:not([data-look="ascii"]) :is(.quiet, .button) { border-radius: 0; }
+
 /* Top bar */
 .bar {
   display: flex;
@@ -86,6 +89,8 @@ a:hover { color: var(--accent); text-decoration-color: currentColor; }
   cursor: pointer;
   transition: color 150ms var(--ease), border-color 150ms var(--ease), transform 160ms var(--ease);
 }
+#look { min-width: 15ch; }
+#look + #theme { margin-left: -12px; }
 .quiet:hover { color: var(--text); border-color: var(--text-3); }
 
 /* Hero. The canvas fills it and the cells keep clear of .hero-text. */
@@ -160,6 +165,11 @@ h3 { font-size: 21px; line-height: 28px; font-weight: 500; text-wrap: pretty; }
   color: var(--text-3);
   user-select: none;
 }
+/* The pixel version is 96 by 72, so these widths keep its pixels whole. */
+.scene { display: none; width: 192px; aspect-ratio: 4 / 3; margin-top: 28px; image-rendering: pixelated; }
+.stage .scene { width: 384px; margin-top: 0; }
+:root[data-look]:not([data-look="ascii"]) .sketch { display: none; }
+:root[data-look]:not([data-look="ascii"]) .scene { display: block; }
 .sketch b { font-weight: 500; color: var(--accent); }
 .list p { color: var(--text-2); margin-top: 4px; max-width: 62ch; text-wrap: pretty; }
 .list .meta { font-size: 15px; line-height: 24px; color: var(--text-3); }
@@ -246,12 +256,15 @@ h3 { font-size: 21px; line-height: 28px; font-weight: 500; text-wrap: pretty; }
 ::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
 
 @media (max-width: 1080px) {
+  .stage .scene { width: 288px; }
   .dated { grid-template-columns: 112px minmax(0, 1fr); }
   .dated .venue { grid-column: 2; line-height: 24px; }
 }
 @media (max-width: 800px) {
   .bar { flex-wrap: wrap; height: auto; gap: 0 16px; padding-top: 12px; }
-  .bar .quiet { margin-left: auto; }
+  .bar #look { margin-left: auto; min-width: 0; }
+  .bar #look span { display: none; }
+  .bar #theme { margin-left: -8px; }
   .bar nav { order: 3; width: 100%; margin: 0; gap: 20px; }
   .bar nav a { padding: 8px 0; }
   .hero { padding-top: 32px; padding-bottom: 460px; min-height: 0; }
@@ -259,6 +272,8 @@ h3 { font-size: 21px; line-height: 28px; font-weight: 500; text-wrap: pretty; }
   .block { grid-template-columns: minmax(0, 1fr); gap: 24px; padding-top: 88px; }
   .head { position: static; display: flex; align-items: flex-end; justify-content: space-between; }
   .head .sketch { margin: 0; font-size: 11px; }
+  .head .scene { width: 144px; margin: 0; }
+  .stage .scene { width: 288px; }
   /* The stage stays in view while its entries scroll past beneath it. */
   .show, #projects { grid-template: "title" "stage" "list" / minmax(0, 1fr); }
   .show .list { margin: 0 -12px; }
