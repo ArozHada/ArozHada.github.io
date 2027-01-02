@@ -1,13 +1,18 @@
 // A 3D cell with a quarter cut away, drawn in characters. Each character is one
 // ray marched into a small scene and shaded by a single light. Drag to turn it.
 
+import { LOOKS, createSurface, shadeSolid } from "./pixels.js";
+
 const PARTS = {
   wall: { light: "#2a3b39", dark: "#a9bcb9" },
+  cytoplasm: { light: "#2a3b39", dark: "#a9bcb9" },
   nucleus: { light: "#bd0a42", dark: "#ff7d9c" },
   mitochondrion: { light: "#b83a00", dark: "#ff9f66" },
   reticulum: { light: "#006c8c", dark: "#58d0f0" },
 };
-const FPS = 14, FONT_SIZE = 12, CHAR_H = 12;
+const FPS = 14, PIXEL_FPS = 8; // pixels need more rays, and suit fewer frames
+const PIXEL = 4;
+const FONT_SIZE = 12, CHAR_H = 12;
 const VIEW = 1.16; // half the width of the scene
 const FACING = -Math.PI / 4; // the opening looks at the viewer
 const LIGHT = [-0.48, 0.62, 0.62];
@@ -43,12 +48,14 @@ function describe(x, y, z, light, grain) {
   if (r > 0.9) return ["wall", "#", 1];
   const fold = (r - 0.49) / 0.075;
   if (fold > 0 && fold < 3 && fold % 1 < 0.5 && Math.sin(Math.atan2(y, x + z) * 3 + Math.floor(fold)) > -0.35) return ["reticulum", "~", 0.9];
-  return ["wall", grain > 0.82 ? ":" : grain > 0.5 ? "." : " ", 0.55];
+  return ["cytoplasm", grain > 0.82 ? ":" : grain > 0.5 ? "." : " ", 0.55];
 }
 
-export function createCell({ canvas, dark, paused }) {
+export function createCell({ canvas, dark, look = "ascii", paused }) {
   const ctx = canvas.getContext("2d");
-  let size = 0, charW = 7, cols = 0, rows = 0;
+  let size = 0, charW = 7, cols = 0, rows = 0, stepX = 7, stepY = CHAR_H;
+  const surface = createSurface();
+  let pixels = null;
   let time = 0, yaw = 0, pitch = 0.42, spinSpeed = 0;
   let held = null; // the last pointer position while dragging
   let onScreen = false, timer = 0;
@@ -64,10 +71,11 @@ export function createCell({ canvas, dark, paused }) {
     };
     const ray = into(0, 0, -1), sun = into(...LIGHT);
     ctx.clearRect(0, 0, size, size);
+    if (look !== "ascii") pixels.fill(0);
     for (let row = 0; row < rows; row++) {
       for (let col = 0; col < cols; col++) {
-        const u = (((col + 0.5) * charW) / size * 2 - 1) * VIEW;
-        const v = (1 - ((row + 0.5) * CHAR_H) / size * 2) * VIEW;
+        const u = (((col + 0.5) * stepX) / size * 2 - 1) * VIEW;
+        const v = (1 - ((row + 0.5) * stepY) / size * 2) * VIEW;
         if (u * u + v * v > 1.08) continue;
         let [x, y, z] = into(u, v, 1.2);
         let travelled = 0, hit = false;
@@ -82,17 +90,33 @@ export function createCell({ canvas, dark, paused }) {
         const nx = distance(x + e, y, z) - here, ny = distance(x, y + e, z) - here, nz = distance(x, y, z + e) - here;
         const facing = (nx * sun[0] + ny * sun[1] + nz * sun[2]) / (Math.hypot(nx, ny, nz) || 1);
         const grain = Math.abs(Math.sin(col * 12.9898 + row * 78.233 + Math.floor(time + col * 0.37) * 3.1) * 43758.5453) % 1;
-        const [part, char, alpha] = describe(x, y, z, clamp(0.12 + 0.88 * facing, 0, 0.999), grain);
+        const light = clamp(0.12 + 0.88 * facing, 0, 0.999);
+        const [part, char, alpha] = describe(x, y, z, light, grain);
+        if (look !== "ascii") {
+          pixels[row * cols + col] = shadeSolid(look, part, PARTS[part][dark ? "dark" : "light"], light, col, row, grain, dark);
+          continue;
+        }
         if (char === " ") continue;
         ctx.globalAlpha = dark ? alpha : Math.max(alpha, 0.765);
         ctx.fillStyle = PARTS[part][dark ? "dark" : "light"];
         ctx.fillText(char, col * charW, (row + 0.5) * CHAR_H);
       }
     }
+    if (look !== "ascii") surface.paint(ctx, PIXEL);
+  }
+
+  const fps = () => (look === "ascii" ? FPS : PIXEL_FPS);
+
+  function layout() {
+    const pixel = LOOKS[look].size && PIXEL;
+    stepX = pixel ?? charW; stepY = pixel ?? CHAR_H;
+    cols = Math.ceil(size / stepX);
+    rows = Math.ceil(size / stepY);
+    if (pixel) pixels = surface.resize(cols, rows);
   }
 
   function tick() {
-    time += 1 / FPS;
+    time += 1 / fps();
     if (!held) { yaw += spinSpeed; spinSpeed *= 0.9; }
     draw();
   }
@@ -100,7 +124,7 @@ export function createCell({ canvas, dark, paused }) {
   function schedule() {
     clearInterval(timer);
     timer = 0;
-    if (!paused && onScreen && !document.hidden) timer = setInterval(tick, 1000 / FPS);
+    if (!paused && onScreen && !document.hidden) timer = setInterval(tick, 1000 / fps());
   }
 
   function resize() {
@@ -113,8 +137,7 @@ export function createCell({ canvas, dark, paused }) {
     ctx.font = `500 ${FONT_SIZE}px "Atkinson Mono", ui-monospace, monospace`;
     ctx.textBaseline = "middle";
     charW = ctx.measureText("0").width;
-    cols = Math.ceil(size / charW);
-    rows = Math.ceil(size / CHAR_H);
+    layout();
     draw();
   }
 
@@ -142,5 +165,6 @@ export function createCell({ canvas, dark, paused }) {
   return {
     setPaused(value) { paused = value; schedule(); },
     setDark(value) { dark = value; draw(); },
+    setLook(value) { look = value; if (size) layout(); draw(); schedule(); },
   };
 }

@@ -2,7 +2,10 @@
 // sketch (data-sketch on the <pre>). Pointing at an entry with data-on-hover
 // swaps in that entry's own sketch until the pointer leaves. Touch screens have
 // no pointer, so there the entry being read, mid-screen, is the active one.
-// A sketch is a function of time that writes on a 24 by 9 character grid.
+// A sketch is a function of time that writes on a 24 by 9 character grid. In the
+// pixel looks, the scene of the same name in pixel-sketches.js is shown instead.
+
+import { HEIGHT, WIDTH, paintScene } from "./pixel-sketches.js";
 
 const COLS = 24, ROWS = 9, FPS = 12;
 const SWAP_SECONDS = 0.45; // one sketch dissolves into the next
@@ -280,13 +283,16 @@ function show(element, grid) {
   element.innerHTML = html + (open ? "</b>" : "");
 }
 
-export function createSketches(elements, { paused }) {
+export function createSketches(elements, { paused, dark, look = "ascii" }) {
   let timer = 0;
 
   const list = [...elements].map((element) => {
     const entries = [...element.closest("section").querySelectorAll("[data-on-hover]")];
+    const canvas = Object.assign(document.createElement("canvas"), { className: "scene", width: WIDTH, height: HEIGHT });
+    canvas.setAttribute("aria-hidden", "true");
+    element.after(canvas);
     const item = {
-      element, entries, base: element.dataset.sketch, name: element.dataset.sketch,
+      element, canvas, showing: new Set(), ctx: canvas.getContext("2d"), entries, base: element.dataset.sketch, name: element.dataset.sketch,
       caption: element.parentElement.querySelector(".caption"), invitation: "",
       time: 0, seen: false, leaving: 0, grid: null,
       old: null, swap: 1, // the frame being dissolved, and how far along that is
@@ -334,19 +340,35 @@ export function createSketches(elements, { paused }) {
   // With motion off, show one telling frame.
   function rest(item) {
     item.swap = 1;
-    item.grid = paint(item.name, SKETCHES[item.name].still);
-    show(item.element, item.grid);
+    render(item, SKETCHES[item.name].still);
   }
 
   function advance(item) {
     item.time += 1 / FPS;
     if (item.time >= SKETCHES[item.name].seconds) item.time = 0;
-    item.grid = paint(item.name, item.time);
-    if (item.swap < 1) {
-      item.swap += 1 / FPS / SWAP_SECONDS;
-      item.grid = item.grid.map((next, i) => ((i * 0.618034) % 1 < item.swap ? next : item.old[i]));
+    if (item.swap < 1) item.swap += 1 / FPS / SWAP_SECONDS;
+    render(item, item.time);
+  }
+
+  // `grid` holds characters or art pixels. Either dissolves one into the next,
+  // characters singly and pixels in blocks of four by four.
+  function render(item, t) {
+    const ascii = look === "ascii";
+    item.grid = ascii ? paint(item.name, t) : paintScene(item.name, t, look, dark);
+    if (item.swap < 1 && item.old?.length === item.grid.length) {
+      const order = ascii ? (i) => i : (i) => (i % WIDTH >> 2) + (Math.floor(i / WIDTH) >> 2) * 29;
+      item.grid = item.grid.map((next, i) => ((order(i) * 0.618034) % 1 < item.swap ? next : item.old[i]));
     }
-    show(item.element, item.grid);
+    if (ascii) show(item.element, item.grid);
+    else item.ctx.putImageData(new ImageData(new Uint8ClampedArray(item.grid.buffer), WIDTH, HEIGHT), 0, 0);
+  }
+
+  // Redraw everything now, for a new look or theme.
+  function refresh() {
+    for (const item of list) {
+      if (paused) rest(item);
+      else render(item, item.time);
+    }
   }
 
   function schedule() {
@@ -358,16 +380,30 @@ export function createSketches(elements, { paused }) {
 
   const observer = new IntersectionObserver((entries) => {
     for (const entry of entries) {
-      const item = list.find(({ element }) => element === entry.target);
-      if (entry.isIntersecting && !item.seen && !paused) item.time = 0; // start from the top
-      item.seen = entry.isIntersecting;
+      const item = list.find(({ element, canvas }) => element === entry.target || canvas === entry.target);
+      if (entry.isIntersecting) item.showing.add(entry.target);
+      else item.showing.delete(entry.target);
+    }
+    for (const item of list) {
+      const seen = item.showing.size > 0; // the characters or the pixels, whichever this look displays
+      if (seen && !item.seen && !paused) item.time = 0; // start from the top
+      item.seen = seen;
     }
     schedule();
   });
   for (const item of list) {
     rest(item);
     observer.observe(item.element);
+    observer.observe(item.canvas);
   }
   document.addEventListener("visibilitychange", schedule);
-  return { setPaused(value) { paused = value; schedule(); } };
+  return {
+    setPaused(value) { paused = value; schedule(); },
+    setLook(value) {
+      for (const item of list) { item.old = item.grid; item.swap = 0; }
+      look = value;
+      refresh();
+    },
+    setDark(value) { dark = value; if (look !== "ascii") refresh(); },
+  };
 }

@@ -2,20 +2,22 @@
 // Cells start unlabelled. Once phenotyped, a cell takes its type's color and
 // its cytoplasm is written in the name of the marker that identifies it.
 
-const TYPES = [
+import { LOOKS, createSurface, drawTag as drawPixelTag, shadeCell, tagWidth, TAG_HEIGHT } from "./pixels.js";
+
+export const TYPES = [
   // share: how common the type is. light/dark: brightfield/fluorescence color.
-  { name: "Tumor cell", marker: "PanCK", share: 5, light: "#bd0a42", dark: "#ff7d9c" },
-  { name: "Cytotoxic T cell", marker: "CD8", share: 3, light: "#006c8c", dark: "#58d0f0" },
-  { name: "Helper T cell", marker: "CD4", share: 2, light: "#12702b", dark: "#7be08a" },
-  { name: "B cell", marker: "CD20", share: 2, light: "#835300", dark: "#f7c65b" },
-  { name: "Macrophage", marker: "CD68", share: 2, light: "#b83a00", dark: "#ff9f66" },
-  { name: "Endothelial cell", marker: "CD31", share: 1, light: "#2b3fb0", dark: "#9db8ff" },
+  { name: "Tumor cell", tag: "TUMOR CELL", marker: "PanCK", share: 5, light: "#bd0a42", dark: "#ff7d9c" },
+  { name: "Cytotoxic T cell", tag: "T CELL", marker: "CD8", share: 3, light: "#006c8c", dark: "#58d0f0" },
+  { name: "Helper T cell", tag: "T CELL", marker: "CD4", share: 2, light: "#12702b", dark: "#7be08a" },
+  { name: "B cell", tag: "B CELL", marker: "CD20", share: 2, light: "#835300", dark: "#f7c65b" },
+  { name: "Macrophage", tag: "MACROPHAGE", marker: "CD68", share: 2, light: "#b83a00", dark: "#ff9f66" },
+  { name: "Endothelial cell", tag: "ENDOTHELIAL", marker: "CD31", share: 1, light: "#2b3fb0", dark: "#9db8ff" },
 ];
 const DECK = TYPES.flatMap((type) => Array(type.share).fill(type));
 
 // strength: opacity of each part, [wall, called wall, nucleus, marker text, dots].
 // Dark text on white needs more of it than light text on black.
-const THEMES = {
+export const THEMES = {
   light: { paper: "#ffffff", ink: "#2a3b39", weight: 600, strength: [0.9, 1, 1, 0.78, 0.8] },
   dark: { paper: "#0a0e10", ink: "#8fa5a2", weight: 500, strength: [0.6, 0.95, 0.85, 0.55, 0.55] },
 };
@@ -24,6 +26,7 @@ const FPS = 14;
 const FONT_SIZE = 12;
 const CHAR_H = 12;
 const CALL_SECONDS = 0.7; // time for a label to spread through a cell
+const SWAP_SECONDS = 0.6; // one look dissolves into the next
 const DIVIDE_SECONDS = 5;
 const DEATH_SECONDS = 2.5;
 const AUTO_CALL_EVERY = 1.6;
@@ -35,17 +38,21 @@ const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 const smooth = (t) => t * t * (3 - 2 * t);
 
 // Cheap repeatable noise in 0..1 for a grid position.
-function hash(x, y, z) {
+export function hash(x, y, z) {
   let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(z, 1274126177);
   h = Math.imul(h ^ (h >>> 13), 1103515245);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-export function createTissue({ canvas, keepClear, dark, paused }) {
+export function createTissue({ canvas, keepClear, dark, look = "ascii", paused }) {
   const ctx = canvas.getContext("2d");
   let theme = dark ? THEMES.dark : THEMES.light;
   let isDark = dark;
-  let width = 0, height = 0, charW = 7, cols = 0, rows = 0;
+  let width = 0, height = 0, charW = 7;
+  let cols = 0, rows = 0, stepX = 7, stepY = CHAR_H; // the grid: characters, or art pixels
+  const surface = createSurface();
+  let pixels = null;
+  let old = null, swap = 1; // the look being dissolved, and how far along that is
   let clear = { right: 0, top: 0, bottom: 0 }; // area the headline occupies
   let baseRadius = 60;
   let capacity = 0;
@@ -245,21 +252,29 @@ export function createTissue({ canvas, keepClear, dark, paused }) {
   // For every character, find the closest cell and the runner-up. Distance is
   // measured in cell radii, so below 1 means inside.
   function rasterize() {
+    const snap = look === "ascii" ? 0 : stepX; // sprites move by whole pixels
     owner.fill(-1); secondOwner.fill(-1);
     nearest.fill(9); second.fill(9);
     cells.forEach((c, index) => {
+      const cx = snap ? Math.round(c.x / snap) * snap : c.x, cy = snap ? Math.round(c.y / snap) * snap : c.y;
       const reach = c.r * 1.2;
-      const x0 = Math.max(0, Math.floor((c.x - reach) / charW));
-      const x1 = Math.min(cols - 1, Math.ceil((c.x + reach) / charW));
-      const y0 = Math.max(0, Math.floor((c.y - reach) / CHAR_H));
-      const y1 = Math.min(rows - 1, Math.ceil((c.y + reach) / CHAR_H));
+      const x0 = Math.max(0, Math.floor((cx - reach) / stepX));
+      const x1 = Math.min(cols - 1, Math.ceil((cx + reach) / stepX));
+      const y0 = Math.max(0, Math.floor((cy - reach) / stepY));
+      const y1 = Math.min(rows - 1, Math.ceil((cy + reach) / stepY));
       const wobble = c.split < 1 ? smooth(Math.abs(c.split * 2 - 1)) : 1; // round up to divide
+      // The wobble is worked out with angle sums: this runs for every pixel, and
+      // trigonometry there would be most of the work.
+      const a2c = wobble * c.a2 * Math.cos(c.p2), a2s = wobble * c.a2 * Math.sin(c.p2);
+      const a3c = wobble * c.a3 * Math.cos(c.p3), a3s = wobble * c.a3 * Math.sin(c.p3);
       for (let y = y0; y <= y1; y++) {
         for (let x = x0; x <= x1; x++) {
-          const dx = (x + 0.5) * charW - c.x, dy = (y + 0.5) * CHAR_H - c.y;
-          const angle = Math.atan2(dy, dx);
-          const edge = c.r * (1 + wobble * (c.a2 * Math.cos(2 * angle + c.p2) + c.a3 * Math.cos(3 * angle + c.p3)));
-          const d = Math.hypot(dx, dy) / (edge || 1);
+          const dx = (x + 0.5) * stepX - cx, dy = (y + 0.5) * stepY - cy;
+          const far = Math.sqrt(dx * dx + dy * dy);
+          if (far > reach) continue;
+          const u = dx / (far || 1), v = dy / (far || 1); // cosine and sine of the angle
+          const edge = c.r * (1 + (u * u - v * v) * a2c - 2 * u * v * a2s + (4 * u * u - 3) * u * a3c - (3 - 4 * v * v) * v * a3s);
+          const d = far / (edge || 1);
           const i = y * cols + x;
           if (d < nearest[i]) {
             second[i] = nearest[i]; secondOwner[i] = owner[i];
@@ -281,8 +296,93 @@ export function createTissue({ canvas, keepClear, dark, paused }) {
     return dy < 0 ? "-" : "_";
   }
 
+  // Position relative to the nucleus, in cell radii.
+  function inNucleus(c, u, v) {
+    if (c.split >= 1) return [u - c.nx, v - c.ny];
+    const along = Math.cos(c.axis) * u + Math.sin(c.axis) * v;
+    const across = -Math.sin(c.axis) * u + Math.cos(c.axis) * v;
+    const condensed = clamp(Math.min(c.split * 8, (1 - c.split) * 4), 0, 1);
+    return [
+      along * (1 + 1.4 * condensed) - c.nx * (1 - condensed),
+      across * (1 - 0.25 * condensed) - c.ny * (1 - condensed),
+    ];
+  }
+
   function draw() {
     rasterize();
+    ctx.clearRect(0, 0, width, height);
+    if (look === "ascii") drawCharacters();
+    else drawPixels();
+    if (swap < 1) {
+      // Blocks of the old look give way in a scattered order.
+      const block = 20;
+      ctx.save();
+      ctx.beginPath();
+      for (let y = 0; y * block < height; y++) {
+        for (let x = 0; x * block < width; x++) if (hash(x, y, 7) > swap) ctx.rect(x * block, y * block, block, block);
+      }
+      ctx.clip();
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(old, 0, 0, width, height);
+      ctx.restore();
+    }
+  }
+
+  function drawPixels() {
+    pixels.fill(0);
+    const flicker = Math.floor(time * 3);
+    const p = {};
+    const organelles = cells.map((c) => [0, 1, 2, 3].map((k) => {
+      const a = c.seed + k * 1.7;
+      return { x: Math.cos(a) * 0.68, y: Math.sin(a) * 0.68, c: Math.cos(a * 2.3), s: Math.sin(a * 2.3) };
+    }));
+    const at = (x, y) => {
+      const i = y * cols + x;
+      return x < 0 || y < 0 || x >= cols || y >= rows ? -2 : nearest[i] < 1 ? owner[i] : -1;
+    };
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        const i = y * cols + x;
+        if (nearest[i] >= 1) continue;
+        const me = owner[i], c = cells[me], r = c.r || 1;
+        const dx = (x + 0.5) * stepX - Math.round(c.x / stepX) * stepX, dy = (y + 0.5) * stepY - Math.round(c.y / stepY) * stepY;
+        const grain = hash(x, y, c.seed);
+        const live = hash(x, y, c.seed + Math.floor(flicker * (0.3 + grain) + grain * 9));
+        if (c.dying && grain < c.dying * 1.1) continue; // it comes apart pixel by pixel
+        // One pixel of outline: against the ground, and once between neighbors.
+        const differs = (k) => k !== -2 && k !== me && !(k >= 0 && cells[k] === c.sibling && c.split < 0.62);
+        const right = at(x + 1, y), below = at(x, y + 1);
+        p.edge = differs(right) || differs(below) || at(x - 1, y) === -1 || at(x, y - 1) === -1;
+        p.x = x; p.y = y; p.u = dx / r; p.v = dy / r; p.d = nearest[i];
+        p.grain = grain; p.live = live; p.seed = c.seed;
+        p.angle = Math.atan2(dy, dx);
+        p.called = c.called > 0 && p.d < c.called * 1.1 + (grain - 0.5) * 0.25 * (1 - c.called);
+        p.color = p.called ? colorOf(c.type) : (!isDark && LOOKS[look].plain) || theme.ink;
+        p.dividing = c.split < 1;
+        p.featured = c === featured;
+        const [nu, nv] = inNucleus(c, p.u, p.v);
+        p.nu = nu / 0.42; p.nv = nv / 0.42; p.n = Math.hypot(p.nu, p.nv);
+        p.satellite = c.micronucleus !== null &&
+          Math.hypot(p.u - Math.cos(c.micronucleus) * 0.62 - c.nx, p.v - Math.sin(c.micronucleus) * 0.62 - c.ny) < 0.12;
+        p.organelle = false;
+        if (!p.dividing && p.d > 0.45) {
+          for (const o of organelles[me]) {
+            const ox = p.u - o.x, oy = p.v - o.y;
+            if (Math.abs(ox * o.c + oy * o.s) < 0.13 && Math.abs(oy * o.c - ox * o.s) < 0.055) { p.organelle = true; break; }
+          }
+        }
+        pixels[i] = shadeCell(look, p, isDark);
+      }
+    }
+    if (featured && featured.called > 0.5 && visible(featured)) {
+      const text = `${featured.type.marker}+ ${featured.type.tag}`;
+      const [x, y] = tagSpot(featured, tagWidth(text) * stepX, TAG_HEIGHT * stepY);
+      drawPixelTag(pixels, cols, rows, text, Math.round(x / stepX), Math.round(y / stepY), colorOf(featured.type), theme.paper);
+    }
+    surface.paint(ctx, stepX);
+  }
+
+  function drawCharacters() {
     const groups = new Map(); // one fillStyle and alpha per group
     const put = (char, x, y, color, alpha) => {
       const key = color + alpha;
@@ -323,15 +423,8 @@ export function createTissue({ canvas, keepClear, dark, paused }) {
         }
 
         // Nucleus, condensed into a plate across the axis during division.
-        let ux = dx / r - c.nx, uy = dy / r - c.ny, nucleus = 0.4;
-        if (dividing) {
-          const along = Math.cos(c.axis) * dx / r + Math.sin(c.axis) * dy / r;
-          const across = -Math.sin(c.axis) * dx / r + Math.cos(c.axis) * dy / r;
-          const condensed = clamp(Math.min(c.split * 8, (1 - c.split) * 4), 0, 1);
-          ux = along * (1 + 1.4 * condensed) - c.nx * (1 - condensed);
-          uy = across * (1 - 0.25 * condensed) - c.ny * (1 - condensed);
-        }
-        const n = Math.hypot(ux, uy);
+        const nucleus = 0.4;
+        const n = Math.hypot(...inNucleus(c, dx / r, dy / r));
         if (n < nucleus) {
           const dense = dividing ? "#%@" : n > nucleus - 0.1 ? "o0c" : "08@O%";
           put(dense[Math.floor(live * dense.length)], x, y, color, isCalled ? 1 : nucleusInk);
@@ -355,7 +448,6 @@ export function createTissue({ canvas, keepClear, dark, paused }) {
       }
     }
 
-    ctx.clearRect(0, 0, width, height);
     for (const { color, alpha, items } of groups.values()) {
       ctx.fillStyle = color;
       ctx.globalAlpha = alpha;
@@ -370,18 +462,34 @@ export function createTissue({ canvas, keepClear, dark, paused }) {
   function drawTag(c) {
     const text = ` ${c.type.marker}+ ${c.type.name.replace(/^[A-Z](?=[a-z])/, (l) => l.toLowerCase())}${c.micronucleus !== null ? ", micronucleus" : ""} `;
     const w = text.length * charW;
-    const x = clamp(c.x - w / 2, 4, width - w - 4);
-    // Above the cell, or below it when that would leave the field or hit the headline.
-    let y = Math.min(c.y, c.sibling ? c.sibling.y : c.y) - c.r - 20;
-    if (y < 4 || (x < clear.right + 8 && y < clear.bottom + 8 && y + 20 > clear.top)) y = c.y + c.r + 2;
-    y = clamp(y, 4, height - 24);
+    const [x, y] = tagSpot(c, w, 20);
     ctx.fillStyle = colorOf(c.type);
     ctx.fillRect(x, y, w, 20);
     ctx.fillStyle = theme.paper;
     ctx.fillText(text, x, y + 10.5);
   }
 
+  function tagSpot(c, w, h) {
+    const x = clamp(c.x - w / 2, 4, width - w - 4);
+    // Above the cell, or below it when that would leave the field or hit the headline.
+    let y = Math.min(c.y, c.sibling ? c.sibling.y : c.y) - c.r - h;
+    if (y < 4 || (x < clear.right + 8 && y < clear.bottom + 8 && y + h > clear.top)) y = c.y + c.r + 2;
+    return [x, clamp(y, 4, height - h - 4)];
+  }
+
   // ---- lifecycle ----
+
+  function layout() {
+    const { size } = LOOKS[look];
+    stepX = size ?? charW; stepY = size ?? CHAR_H;
+    cols = Math.ceil(width / stepX);
+    rows = Math.ceil(height / stepY);
+    owner = new Int16Array(cols * rows);
+    secondOwner = new Int16Array(cols * rows);
+    nearest = new Float32Array(cols * rows);
+    second = new Float32Array(cols * rows);
+    if (size) pixels = surface.resize(cols, rows);
+  }
 
   function resize() {
     const box = canvas.getBoundingClientRect();
@@ -396,12 +504,7 @@ export function createTissue({ canvas, keepClear, dark, paused }) {
     setFont();
     ctx.textBaseline = "middle";
     charW = ctx.measureText("0").width;
-    cols = Math.ceil(width / charW);
-    rows = Math.ceil(height / CHAR_H);
-    owner = new Int16Array(cols * rows);
-    secondOwner = new Int16Array(cols * rows);
-    nearest = new Float32Array(cols * rows);
-    second = new Float32Array(cols * rows);
+    layout();
     const t = keepClear.getBoundingClientRect();
     // Nothing above the headline either: only a stray cell or two would fit.
     clear = { right: t.right - box.left, top: -height, bottom: t.bottom - box.top };
@@ -411,6 +514,7 @@ export function createTissue({ canvas, keepClear, dark, paused }) {
 
   function tick() {
     step(1 / FPS);
+    if (swap < 1) swap = Math.min(1, swap + 1 / FPS / SWAP_SECONDS);
     draw();
   }
 
@@ -447,6 +551,18 @@ export function createTissue({ canvas, keepClear, dark, paused }) {
   return {
     get paused() { return paused; },
     setPaused(value) { paused = value; schedule(); },
+    setLook(value) {
+      if (value === look) return;
+      if (width && timer) {
+        old = Object.assign(document.createElement("canvas"), { width: canvas.width, height: canvas.height });
+        old.getContext("2d").drawImage(canvas, 0, 0);
+        swap = 0;
+      } else swap = 1;
+      look = value;
+      if (!width) return;
+      layout();
+      draw();
+    },
     setDark(value) {
       isDark = value;
       theme = value ? THEMES.dark : THEMES.light;

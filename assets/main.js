@@ -1,6 +1,7 @@
 import { createTissue } from "./tissue.js";
 import { createSketches } from "./sketches.js";
 import { createCell } from "./cell.js";
+import { LOOKS } from "./pixels.js";
 
 const root = document.documentElement;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -8,6 +9,7 @@ const touchOnly = matchMedia("(hover: none)");
 const isDark = () => root.dataset.theme !== "light";
 
 const themeButton = document.getElementById("theme");
+const lookButton = document.getElementById("look");
 const pauseButton = document.getElementById("pause");
 const hint = document.getElementById("hint");
 
@@ -18,15 +20,22 @@ await Promise.all([
   document.fonts.load('500 64px "Atkinson Next"'),
 ]).catch(() => {});
 
+// How the cells are drawn: ?look=sprite in the address, then the saved choice.
+const names = Object.keys(LOOKS);
+let look = new URLSearchParams(location.search).get("look");
+try { look ??= localStorage.getItem("look"); } catch {}
+if (!names.includes(look)) look = "ascii";
+
 let paused = reducedMotion.matches;
 const tissue = createTissue({
   canvas: document.getElementById("tissue"),
   keepClear: document.querySelector(".hero-text"),
   dark: isDark(),
+  look,
   paused,
 });
-const cell = createCell({ canvas: document.getElementById("cell"), dark: isDark(), paused });
-const sketches = createSketches(document.querySelectorAll("[data-sketch]"), { paused });
+const cell = createCell({ canvas: document.getElementById("cell"), dark: isDark(), look, paused });
+const sketches = createSketches(document.querySelectorAll("[data-sketch]"), { dark: isDark(), look, paused });
 
 function showTheme() {
   const dark = isDark();
@@ -34,7 +43,24 @@ function showTheme() {
   themeButton.setAttribute("aria-label", dark ? "Brightfield, light theme" : "Fluorescence, dark theme");
   tissue.setDark(dark);
   cell.setDark(dark);
+  sketches.setDark(dark);
 }
+
+function showLook() {
+  root.dataset.look = look;
+  const next = LOOKS[names[(names.indexOf(look) + 1) % names.length]].label;
+  lookButton.innerHTML = `<span>Style: </span>${LOOKS[look].label}`;
+  lookButton.setAttribute("aria-label", `Style: ${LOOKS[look].label}. Change to ${next}`);
+}
+
+lookButton.addEventListener("click", () => {
+  look = names[(names.indexOf(look) + 1) % names.length];
+  try { localStorage.setItem("look", look); } catch {}
+  tissue.setLook(look);
+  cell.setLook(look);
+  showLook();
+  sketches.setLook(look);
+});
 
 function showPause() {
   const touch = touchOnly.matches;
@@ -73,6 +99,8 @@ pauseButton.addEventListener("click", () => setPaused(!paused));
 reducedMotion.addEventListener("change", () => setPaused(reducedMotion.matches));
 
 showTheme();
+showLook();
 showPause();
+lookButton.hidden = false;
 themeButton.hidden = false;
 document.getElementById("note").hidden = false;
